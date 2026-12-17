@@ -1,0 +1,584 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PDF vector extractor</title>
+<meta name="claude:search" content="A browser tool that pulls the original vector linework and text out of a PDF page. You load a PDF, drag a box around the part you want, and export a LightBurn project with the lines on one layer and the text as editable single-line SHX font text on another, or a clean SVG of the lines. Like a crop-and-trace tool for laser engraving, without the tracing.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;700&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#e7e4df,#171513);--ink:light-dark(#141210,#eeeae4);--mut:light-dark(#5d5750,#a8a097);--pan:light-dark(#fff,#221f1c);--line:light-dark(#cfc9c1,#3a3530);--acc:#c8371e;--accI:#fff}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Schibsted Grotesk",system-ui,sans-serif;overflow-x:clip}
+h1,h2{line-height:1.05;margin:0;font-weight:700}
+button,select,input{font:inherit;font-size:16px;color:inherit}
+button{min-height:44px;padding:0 16px;border-radius:6px;border:1px solid var(--line);background:var(--pan);cursor:pointer;font-weight:500}
+button:hover:not(:disabled){border-color:var(--ink)}
+button:disabled{opacity:.45;cursor:default}
+button.pri{background:var(--acc);border-color:var(--acc);color:var(--accI)}
+:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+header{padding:20px clamp(16px,3vw,32px) 14px;display:flex;flex-wrap:wrap;gap:12px 32px;align-items:end;justify-content:space-between;border-bottom:2px solid var(--ink)}
+header h1{font-size:clamp(30px,4vw,44px)}
+header p{margin:6px 0 0;color:var(--mut);max-width:60ch}
+.steps{display:flex;gap:6px;flex-wrap:wrap;list-style:none;margin:0;padding:0}
+.steps li{padding:6px 12px;border-radius:99px;border:1px solid var(--line);font-size:14px;color:var(--mut);background:var(--pan)}
+.steps li.on{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.steps li.done{color:var(--ink)}
+</style>
+<header>
+  <div>
+    <h1>PDF vector extractor</h1>
+    <p>Pull the designer's original lines and text out of a planset. Box the house, get a LightBurn file with the lines on one layer and the notes as editable CIMPLEX text on another.</p>
+  </div>
+  <ol class="steps" id="steps"><li id="s1" class="on">1 Load PDF</li><li id="s2">2 Box the area</li><li id="s3">3 Export</li></ol>
+</header>
+
+<style>
+main{display:grid;grid-template-columns:minmax(0,1fr) 340px;min-height:calc(100vh - 120px)}
+@media(max-width:860px){main{grid-template-columns:minmax(0,1fr)}}
+.view{display:flex;flex-direction:column;border-right:1px solid var(--line)}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px clamp(12px,2vw,20px);border-bottom:1px solid var(--line);background:var(--pan)}
+.bar .sp{flex:1}
+.bar select{min-height:44px;border-radius:6px;border:1px solid var(--line);background:var(--pan);padding:0 10px}
+.zl{font-variant-numeric:tabular-nums;color:var(--mut);font-size:14px;min-width:4.5em;text-align:center}
+.stage{flex:1;overflow:auto;position:relative;min-height:60vh;max-height:calc(100vh - 190px);background:repeating-conic-gradient(var(--bg) 0 25%,color-mix(in srgb,var(--bg),var(--ink) 4%) 0 50%) 0 0/24px 24px}
+.sheet{position:relative;margin:16px;display:inline-block;box-shadow:0 2px 14px rgb(0 0 0/.18);background:#fff}
+.sheet canvas{display:block}
+#ov{position:absolute;inset:0;cursor:crosshair;touch-action:none}
+.drop{position:absolute;inset:16px;border:2px dashed var(--line);border-radius:12px;display:grid;place-items:center;text-align:center;padding:24px;background:var(--pan)}
+.drop.hot{border-color:var(--acc);background:color-mix(in srgb,var(--pan),var(--acc) 8%)}
+.drop h2{font-size:clamp(24px,3vw,34px);margin-bottom:8px}
+.drop p{color:var(--mut);margin:0 0 18px}
+.drop svg{width:min(260px,60%);height:auto;margin-bottom:18px}
+.hint{position:sticky;left:16px;bottom:12px;margin:0 16px 12px;display:inline-block;background:var(--ink);color:var(--bg);padding:8px 14px;border-radius:6px;font-size:14px}
+</style>
+<main>
+<section class="view">
+  <div class="bar">
+    <button id="open">Open PDF…</button>
+    <select id="pageSel" aria-label="Page" hidden></select>
+    <span class="sp"></span>
+    <button id="zOut" aria-label="Zoom out" disabled>−</button>
+    <span class="zl" id="zl">–</span>
+    <button id="zIn" aria-label="Zoom in" disabled>+</button>
+    <button id="zFit" disabled>Fit</button>
+    <button id="zBox" disabled>Zoom to box</button>
+    <button id="clr" disabled>Clear box</button>
+  </div>
+  <div class="stage" id="stage">
+    <div class="drop" id="drop">
+      <div>
+        <svg viewBox="0 0 260 150" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="4" y="4" width="252" height="142" rx="4" opacity=".35"/><path d="M90 110V62l40-30 40 30v48z" /><path d="M90 62h80M110 110V80h20v30" opacity=".6"/><rect x="72" y="22" width="116" height="104" stroke="#c8371e" stroke-dasharray="6 5"/><path d="M188 126l14 14" stroke="#c8371e"/></svg>
+        <h2>Drop a planset PDF here</h2>
+        <p>Vector PDFs only: the kind exported from CAD or design software. Nothing is uploaded; it all runs in your browser.</p>
+        <button class="pri" id="open2">Choose PDF</button>
+      </div>
+    </div>
+    <div class="sheet" id="sheet" hidden><canvas id="pg"></canvas><canvas id="ov"></canvas></div>
+  </div>
+</section>
+
+<style>
+aside{padding:18px clamp(16px,2vw,22px);display:flex;flex-direction:column;gap:18px;background:var(--pan)}
+aside h2{font-size:20px}
+.opt{display:flex;gap:10px;align-items:flex-start;padding:8px 0;cursor:pointer}
+.opt input{width:20px;height:20px;margin:2px 0 0;accent-color:var(--acc);flex:none}
+.opt small{display:block;color:var(--mut);font-size:13px;line-height:1.35}
+.fld{display:grid;gap:4px}
+.fld label{font-weight:500}
+.fld input{min-height:44px;border:1px solid var(--line);border-radius:6px;background:var(--bg);padding:0 10px;width:100%}
+.fld small{color:var(--mut);font-size:13px}
+.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:1px;background:var(--line);border:1px solid var(--line);border-radius:6px;overflow:hidden}
+.stats div{background:var(--pan);padding:10px}
+.stats b{display:block;font-size:22px;line-height:1.1;font-variant-numeric:tabular-nums}
+.stats span{font-size:13px;color:var(--mut)}
+.prev{aspect-ratio:4/3;border:1px solid var(--line);border-radius:6px;background:#fff;display:grid;place-items:center;padding:10px;color:#777;font-size:14px;text-align:center}
+.prev svg{width:100%;height:100%}
+.prev svg g{stroke-width:.35%!important}
+.prev svg g.tx{stroke:none!important;fill:#c8371e;font-family:Arial,sans-serif}
+.sel2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.fld select{min-height:44px;border:1px solid var(--line);border-radius:6px;background:var(--bg);padding:0 8px;width:100%}
+.note{font-size:13px;color:var(--mut);margin:4px 0 0}
+.size{font-size:14px;color:var(--mut);margin-top:6px}
+.acts{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.acts .pri{grid-column:1/-1}
+.msg{font-size:14px;min-height:1.4em;margin:0}
+.msg.err{color:var(--acc)}
+</style>
+<aside>
+  <div>
+    <h2>Result</h2>
+    <div class="stats" style="margin-top:10px"><div><b id="nLines">0</b><span>lines kept</span></div><div><b id="nDup">0</b><span>doubles removed</span></div><div><b id="nPaths">0</b><span>shapes</span></div><div><b id="nText">0</b><span>text lines</span></div></div>
+  </div>
+  <div>
+    <div class="prev" id="prev">Draw a box around the house to see the extracted lines here.</div>
+    <p class="note">Preview text is shown in Arial; LightBurn draws it in your font.</p>
+    <div class="size" id="size"></div>
+  </div>
+  <div>
+    <h2>Options</h2>
+    <label class="opt"><input type="checkbox" id="oClip"><span>Cut lines at the box edge<small>Off: only keep lines fully inside the box (cleanest). On: trim long lines, like leaders, to the box.</small></span></label>
+    <label class="opt"><input type="checkbox" id="oFill" checked><span>Include filled shapes<small>Shading, arrowheads, compass points. Turn off to keep only drawn lines.</small></span></label>
+    <label class="opt"><input type="checkbox" id="oJoin" checked><span>Join touching lines<small>Connects line pieces into continuous outlines, so LightBurn needs less cleanup.</small></span></label>
+    <label class="opt"><input type="checkbox" id="oText" checked><span>Include text as its own layer<small>Notes and street names come in as editable LightBurn text in the font below, placed where the plan has them. <span style="color:#3b6fd8">Blue</span> = included, <span style="color:#e88c00">orange</span> = cut by the box edge and left out.</small></span></label>
+    <label class="opt"><input type="checkbox" id="oStretch" checked><span>Match the plan's text width<small>Stretches each line so it spans the same length as on the plan.</small></span></label>
+    <div class="sel2" style="margin-top:8px">
+      <div class="fld"><label for="oLL">Lines layer</label><select id="oLL"></select></div>
+      <div class="fld"><label for="oTL">Text layer</label><select id="oTL"></select></div>
+    </div>
+    <div class="fld" style="margin-top:12px"><label for="oFont">Text font</label><input id="oFont" type="text" value="CIMPLEX" autocomplete="off"><small>Must match the font name in LightBurn's list exactly. Your SHX font folder needs to be set in LightBurn.</small></div>
+    <div class="fld" style="margin-top:12px"><label for="oW">Output width (mm)</label><input id="oW" type="number" min="1" step="0.1" inputmode="decimal" placeholder="Blank = true sheet size"><small>Sets the box's width; height scales with it.</small></div>
+    <div class="fld" style="margin-top:12px"><label for="oName">File name</label><input id="oName" type="text" value="LightBurn Extraction"><small>Filled in from the PDF name. The ending is added for you.</small></div>
+  </div>
+  <div class="acts">
+    <button class="pri" id="dlL" disabled>Download LightBurn file</button>
+    <button id="dl" disabled>SVG, lines only</button>
+    <button id="cp" disabled>Copy SVG</button>
+  </div>
+  <p class="msg" id="msg" role="status"></p>
+</aside>
+</main>
+<input type="file" id="file" accept="application/pdf,.pdf" hidden>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js"></script>
+<script>
+// PDF vector extraction core. Shared by the page and the Node test.
+// Works on pdf.js 3.11 operator lists.
+const VX = (() => {
+  const O = { save: 10, restore: 11, transform: 12, moveTo: 13, lineTo: 14, curveTo: 15, curveTo2: 16, curveTo3: 17, closePath: 18, rectangle: 19,
+    stroke: 20, closeStroke: 21, fill: 22, eoFill: 23, fillStroke: 24, eoFillStroke: 25, closeFillStroke: 26, closeEOFillStroke: 27, endPath: 28,
+    constructPath: 91, formBegin: 74, formEnd: 75 };
+  const mul = (m, n) => [m[0]*n[0]+m[1]*n[2], m[0]*n[1]+m[1]*n[3], m[2]*n[0]+m[3]*n[2], m[2]*n[1]+m[3]*n[3], m[4]*n[0]+m[5]*n[2]+n[4], m[4]*n[1]+m[5]*n[3]+n[5]];
+  const ap = (m, x, y) => [m[0]*x+m[2]*y+m[4], m[1]*x+m[3]*y+m[5]];
+
+  // Returns segments in viewport (display) points: {t:'L',p:[x0,y0,x1,y1]} or {t:'C',p:[x0,y0,c1x,c1y,c2x,c2y,x1,y1]}, plus f (filled shape)
+  function segments(opList, vpTransform) {
+    const out = []; let ctm = vpTransform.slice(); const stack = [];
+    let cur = [], start = null, pt = null;
+    const T = (x, y) => ap(ctm, x, y);
+    for (let i = 0; i < opList.fnArray.length; i++) {
+      const fn = opList.fnArray[i], a = opList.argsArray[i];
+      if (fn === O.save) stack.push(ctm);
+      else if (fn === O.restore) ctm = stack.pop() || ctm;
+      else if (fn === O.transform) ctm = mul(a, ctm);
+      else if (fn === O.formBegin) { stack.push(ctm); if (a && a[0]) ctm = mul(a[0], ctm); }
+      else if (fn === O.formEnd) ctm = stack.pop() || ctm;
+      else if (fn === O.constructPath) {
+        const ops = a[0], args = a[1]; let k = 0;
+        for (const op of ops) {
+          if (op === O.moveTo) { pt = T(args[k], args[k+1]); start = pt; k += 2; }
+          else if (op === O.lineTo) { const q = T(args[k], args[k+1]); if (pt) cur.push({ t: 'L', p: [...pt, ...q] }); pt = q; k += 2; }
+          else if (op === O.curveTo) { const c1 = T(args[k], args[k+1]), c2 = T(args[k+2], args[k+3]), q = T(args[k+4], args[k+5]); if (pt) cur.push({ t: 'C', p: [...pt, ...c1, ...c2, ...q] }); pt = q; k += 6; }
+          else if (op === O.curveTo2) { const c2 = T(args[k], args[k+1]), q = T(args[k+2], args[k+3]); if (pt) cur.push({ t: 'C', p: [...pt, ...pt, ...c2, ...q] }); pt = q; k += 4; }
+          else if (op === O.curveTo3) { const c1 = T(args[k], args[k+1]), q = T(args[k+2], args[k+3]); if (pt) cur.push({ t: 'C', p: [...pt, ...c1, ...q, ...q] }); pt = q; k += 4; }
+          else if (op === O.closePath) { if (pt && start) cur.push({ t: 'L', p: [...pt, ...start] }); pt = start; }
+          else if (op === O.rectangle) {
+            const [x, y, w, h] = args.slice(k, k + 4); k += 4;
+            const c = [T(x, y), T(x + w, y), T(x + w, y + h), T(x, y + h)];
+            for (let j = 0; j < 4; j++) cur.push({ t: 'L', p: [...c[j], ...c[(j + 1) % 4]] });
+            pt = start = c[0];
+          }
+        }
+      } else if (fn >= O.stroke && fn <= O.endPath) {
+        if (fn !== O.endPath) {
+          const filled = fn !== O.stroke && fn !== O.closeStroke;
+          if (fn === O.closeStroke || fn === O.closeFillStroke || fn === O.closeEOFillStroke) if (pt && start) cur.push({ t: 'L', p: [...pt, ...start] });
+          for (const s of cur) { s.f = filled; out.push(s); }
+        }
+        cur = []; pt = start = null;
+      }
+    }
+    return out;
+  }
+
+  // Liang–Barsky line clip to rect r={x0,y0,x1,y1}
+  function clipLine(p, r) {
+    let [x0, y0, x1, y1] = p, t0 = 0, t1 = 1; const dx = x1 - x0, dy = y1 - y0;
+    for (const [pp, q] of [[-dx, x0 - r.x0], [dx, r.x1 - x0], [-dy, y0 - r.y0], [dy, r.y1 - y0]]) {
+      if (pp === 0) { if (q < 0) return null; continue; }
+      const t = q / pp;
+      if (pp < 0) { if (t > t1) return null; if (t > t0) t0 = t; } else { if (t < t0) return null; if (t < t1) t1 = t; }
+    }
+    return [x0 + t0 * dx, y0 + t0 * dy, x0 + t1 * dx, y0 + t1 * dy];
+  }
+  const inside = (x, y, r) => x >= r.x0 && x <= r.x1 && y >= r.y0 && y <= r.y1;
+  function flatten(p, n = 24) {
+    const o = []; let px = p[0], py = p[1];
+    for (let i = 1; i <= n; i++) { const t = i / n, u = 1 - t;
+      const x = u*u*u*p[0] + 3*u*u*t*p[2] + 3*u*t*t*p[4] + t*t*t*p[6], y = u*u*u*p[1] + 3*u*u*t*p[3] + 3*u*t*t*p[5] + t*t*t*p[7];
+      o.push([px, py, x, y]); px = x; py = y; }
+    return o;
+  }
+
+  // opts: {clip:boolean, fills:boolean}
+  function select(segs, r, opts) {
+    const res = [];
+    for (const s of segs) {
+      if (s.f && !opts.fills) continue;
+      const p = s.p, n = p.length;
+      const allIn = (() => { for (let i = 0; i < n; i += 2) if (!inside(p[i], p[i + 1], r)) return false; return true; })();
+      if (allIn) { res.push({ t: s.t, p: p.slice() }); continue; }
+      if (!opts.clip) continue;
+      const lines = s.t === 'L' ? [p] : flatten(p);
+      for (const l of lines) { const c = clipLine(l, r); if (c) res.push({ t: 'L', p: c }); }
+    }
+    return res;
+  }
+
+  // Remove exact duplicates (either direction) and zero-length pieces. q = rounding grid in points.
+  function dedupe(segs, q = 0.02) {
+    const R = v => Math.round(v / q), seen = new Set(), out = []; let dup = 0;
+    for (const s of segs) {
+      const p = s.p, n = p.length;
+      if (Math.hypot(p[n - 2] - p[0], p[n - 1] - p[1]) < q && s.t === 'L') { dup++; continue; }
+      const f = p.map(R).join(','), rv = [];
+      for (let i = n - 2; i >= 0; i -= 2) rv.push(R(p[i]), R(p[i + 1]));
+      const b = rv.join(','), key = s.t + (f < b ? f : b);
+      if (seen.has(key)) { dup++; continue; }
+      seen.add(key); out.push(s);
+    }
+    return { segs: out, removed: dup };
+  }
+
+  // Join segments sharing endpoints into continuous paths (fewer, closed shapes in LightBurn).
+  function chain(segs, q = 0.02) {
+    const K = (x, y) => Math.round(x / q) + ',' + Math.round(y / q);
+    const ends = new Map(), used = new Array(segs.length).fill(false);
+    const add = (k, i) => { if (!ends.has(k)) ends.set(k, []); ends.get(k).push(i); };
+    segs.forEach((s, i) => { const n = s.p.length; add(K(s.p[0], s.p[1]), i); add(K(s.p[n - 2], s.p[n - 1]), i); });
+    const rev = s => { const p = s.p, o = []; for (let i = p.length - 2; i >= 0; i -= 2) o.push(p[i], p[i + 1]);
+      return { t: s.t, p: s.t === 'C' ? [o[0], o[1], o[2], o[3], o[4], o[5], o[6], o[7]] : o }; };
+    const next = (x, y) => { for (const i of ends.get(K(x, y)) || []) if (!used[i]) return i; return -1; };
+    const paths = [];
+    for (let i = 0; i < segs.length; i++) {
+      if (used[i]) continue; used[i] = true; let list = [segs[i]];
+      for (let dir = 0; dir < 2; dir++) {
+        for (;;) {
+          const last = list[list.length - 1], n = last.p.length, x = last.p[n - 2], y = last.p[n - 1];
+          const j = next(x, y); if (j < 0) break; used[j] = true;
+          const s = segs[j]; list.push(K(s.p[0], s.p[1]) === K(x, y) ? s : rev(s));
+        }
+        if (dir === 0) list = list.reverse().map(rev);
+      }
+      paths.push(list);
+    }
+    return paths;
+  }
+
+  // SVG in mm. origin = box top-left. scale = mm per point.
+  function toSVG(paths, r, scale, stroke = 0.1) {
+    const X = v => ((v - r.x0) * scale).toFixed(3), Y = v => ((v - r.y0) * scale).toFixed(3);
+    const W = ((r.x1 - r.x0) * scale).toFixed(3), H = ((r.y1 - r.y0) * scale).toFixed(3);
+    const ds = paths.map(list => {
+      let d = `M${X(list[0].p[0])},${Y(list[0].p[1])}`;
+      for (const s of list) d += s.t === 'L' ? `L${X(s.p[2])},${Y(s.p[3])}` : `C${X(s.p[2])},${Y(s.p[3])} ${X(s.p[4])},${Y(s.p[5])} ${X(s.p[6])},${Y(s.p[7])}`;
+      const f = list[0].p, l = list[list.length - 1].p, n = l.length;
+      if (list.length > 1 && Math.abs(f[0] - l[n - 2]) < 0.03 && Math.abs(f[1] - l[n - 1]) < 0.03) d += 'Z';
+      return `<path d="${d}"/>`;
+    });
+    return `<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" width="${W}mm" height="${H}mm" viewBox="0 0 ${W} ${H}">\n<g fill="none" stroke="#000" stroke-width="${stroke}" stroke-linecap="round" stroke-linejoin="round">\n${ds.join('\n')}\n</g>\n</svg>\n`;
+  }
+
+  // ---------- text ----------
+  // CIMPLEX (AutoCAD Roman Simplex) advance widths, as a fraction of cap height. Read from CIMPLEX.SHX.
+  const ADV = {" ":0.9048,"!":0.619,"\"":0.7143,"#":0.9048,"$":0.9524,"%":1.0476,"&":1.0952,"'":0.4286,"(":0.6667,")":0.6667,"*":0.7619,"+":1.2381,",":0.4762,"-":1.2381,".":0.4762,"/":1.0476,"0":0.9524,"1":0.7619,"2":0.9524,"3":0.9524,"4":0.9524,"5":0.9524,"6":0.9524,"7":0.9524,"8":0.9524,"9":0.9524,":":0.7143,";":0.6667,"<":0.9524,"=":1.2381,">":0.9524,"?":0.8571,"@":1.1429,"A":1.0476,"B":1.0,"C":1.0,"D":1.0,"E":0.9048,"F":0.8571,"G":1.0,"H":1.0476,"I":0.381,"J":0.7619,"K":1.0,"L":0.8095,"M":1.1429,"N":1.0476,"O":1.0476,"P":1.0,"Q":1.0476,"R":1.0,"S":0.9524,"T":0.8571,"U":1.0476,"V":0.9524,"W":1.1429,"X":0.9524,"Y":0.9524,"Z":0.9524,"[":0.7143,"\\":1.0476,"]":0.5714,"^":0.9524,"_":1.1429,"`":0.4286,"a":0.9048,"b":0.9048,"c":0.8571,"d":0.9048,"e":0.8571,"f":0.5714,"g":0.9048,"h":0.9048,"i":0.381,"j":0.4762,"k":0.8095,"l":0.381,"m":1.4286,"n":0.9048,"o":0.9048,"p":0.9048,"q":0.9048,"r":0.619,"s":0.8095,"t":0.6667,"u":0.9048,"v":0.7619,"w":1.0476,"x":0.8095,"y":0.7619,"z":0.8095,"{":0.5714,"|":0.3333,"}":0.5238,"~":1.2381};
+  const shxWidth = str => { let w = 0; for (const ch of str) w += ADV[ch] ?? ADV[ch.toUpperCase()] ?? 0.9; return w; };
+
+  // items: pdf.js getTextContent().items; T: (pdfTransform)->display matrix. capRatio: cap height / font size of the plan font.
+  function textLines(items, toDisplay, capRatio = 0.716) {
+    const out = [];
+    for (const it of items) {
+      const str = (it.str || '').replace(/\s+$/,'');
+      if (!str.trim()) continue;
+      const m = toDisplay(it.transform);
+      const sx = Math.hypot(m[0], m[1]), size = Math.hypot(m[2], m[3]);
+      const ang = Math.atan2(m[1], m[0]); // display angle, y down
+      const ux = Math.cos(ang), uy = Math.sin(ang);
+      const scaleW = sx / Math.hypot(it.transform[0], it.transform[1]) || 1;
+      const w = (it.width || 0) * (it.transform && Math.abs(scaleW) > 0 ? 1 : 1);
+      out.push({ str: str.trim() === str ? str : str.replace(/^\s+/, ''), x: m[4], y: m[5], ang, size, cap: size * capRatio, w, ex: m[4] + ux * w, ey: m[5] + uy * w });
+    }
+    return out;
+  }
+  const inBox = (t, r) => inside(t.x, t.y, r) && inside(t.ex, t.ey, r);
+
+  // ---------- LightBurn project ----------
+  const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/\n/g, '&#10;');
+  const n4 = v => (Math.abs(v) < 5e-5 ? 0 : +v.toFixed(4));
+  // paths: chained segment lists (display pt). texts: lines in box. r: box. scale: mm per pt. o: {lineLayer, textLayer, font, stretch}
+  function toLBRN(paths, texts, r, scale, o) {
+    const H = (r.y1 - r.y0) * scale;
+    const P = (x, y) => [n4((x - r.x0) * scale), n4(H - (y - r.y0) * scale)];
+    const shapes = [];
+    for (const list of paths) {
+      const pts = [];
+      const push = (x, y) => { const p = P(x, y); const l = pts[pts.length - 1]; if (!l || Math.abs(l[0] - p[0]) > 1e-4 || Math.abs(l[1] - p[1]) > 1e-4) pts.push(p); };
+      push(list[0].p[0], list[0].p[1]);
+      for (const s of list) {
+        if (s.t === 'L') push(s.p[2], s.p[3]);
+        else for (const l of flatten(s.p, 12)) push(l[2], l[3]);
+      }
+      let closed = false;
+      if (pts.length > 2) { const a = pts[0], b = pts[pts.length - 1]; if (Math.abs(a[0] - b[0]) < 0.01 && Math.abs(a[1] - b[1]) < 0.01) { pts.pop(); closed = true; } }
+      if (pts.length < 2) continue;
+      const v = pts.map(p => `V${p[0]} ${p[1]}c0x1c1x1`).join('');
+      let prim = ''; for (let i = 0; i < pts.length - 1; i++) prim += `L${i} ${i + 1}`; if (closed) prim += `L${pts.length - 1} 0`;
+      shapes.push(`            <Shape Type="Path" CutIndex="${o.lineLayer}">\n                <XForm>1 0 0 1 0 0</XForm>\n                <VertList>${v}</VertList>\n                <PrimList>${prim}</PrimList>\n            </Shape>`);
+    }
+    const group = shapes.length ? `    <Shape Type="Group" CutIndex="0">\n        <XForm>1 0 0 1 0 0</XForm>\n        <Children>\n${shapes.join('\n')}\n        </Children>\n    </Shape>\n` : '';
+    const txt = texts.map(t => {
+      const h = t.cap * scale; // cap height in mm = LightBurn text height
+      const natural = shxWidth(t.str) * h, want = t.w * scale;
+      const sx = o.stretch && natural > 0 && want > 0 ? want / natural : 1;
+      const a = -t.ang; const c = Math.cos(a), s = Math.sin(a); // y-up angle
+      const [X, Y] = P(t.x, t.y);
+      return `    <Shape Type="Text" CutIndex="${o.textLayer}" FontFlags="2" Font="${esc(o.font)}" Str="${esc(t.str)}" H="${n4(h)}" LS="0" LnS="0" Ah="0" Av="1" Weld="0" HasBackupPath="0">\n        <XForm>${n4(c * sx)} ${n4(s * sx)} ${n4(-s)} ${n4(c)} ${X} ${Y}</XForm>\n    </Shape>`;
+    }).join('\n');
+    const layer = (i, name) => `    <CutSetting type="Cut">\n        <index Value="${i}"/>\n        <name Value="${esc(name)}"/>\n        <priority Value="${i}"/>\n    </CutSetting>\n`;
+    const layers = o.lineLayer === o.textLayer ? layer(o.lineLayer, 'Extracted') : layer(o.lineLayer, 'Extracted lines') + layer(o.textLayer, 'Extracted text');
+    return `<?xml version="1.0" encoding="UTF-8"?>\n<LightBurnProject AppVersion="2.2.01" FormatVersion="1" MaterialHeight="0" MirrorX="False" MirrorY="False">\n${layers}${group}${txt}${txt ? '\n' : ''}    <Notes ShowOnLoad="0" Notes=""/>\n</LightBurnProject>\n`;
+  }
+
+  // SVG of the text, for preview only
+  function textPreviewSVG(texts, r, scale) {
+    return texts.map(t => {
+      const x = ((t.x - r.x0) * scale).toFixed(3), y = ((t.y - r.y0) * scale).toFixed(3), deg = (t.ang * 180 / Math.PI).toFixed(2);
+      const h = t.cap * scale, sx = shxWidth(t.str) * h > 0 ? (t.w * scale) / (shxWidth(t.str) * h) : 1;
+      return `<text transform="translate(${x} ${y}) rotate(${deg}) scale(${sx.toFixed(4)} 1)" font-size="${(h / 0.716).toFixed(3)}">${esc(t.str)}</text>`;
+    }).join('');
+  }
+
+  // "Pages_from_Nathan_Wolff_12-16-2026_Planset_V4.pdf" -> "Nathan Wolff"
+  function clientName(fileName, texts) {
+    let s = fileName.replace(/\.pdf$/i, '').replace(/^[0-9a-f]{6,}[-_ ]/i, '').replace(/[_]+/g, ' ').replace(/^\s*pages?\s+from\s+/i, '').trim();
+    const cut = s.search(/\s(\d{1,2}[-.]\d{1,2}[-.]\d{2,4}|planset|plan set|rev\b|v\d+\b)/i);
+    if (cut > 0) s = s.slice(0, cut);
+    s = s.replace(/[^\w\- ]+/g, '').replace(/\s+/g, ' ').trim();
+    if (!s && texts) { const r = texts.find(t => /\bRESIDENCE\b/i.test(t.str)); if (r) s = r.str.replace(/\s*RESIDENCE.*/i, '').trim(); }
+    return s.replace(/\b([A-Za-z])([A-Za-z]*)/g, (m, a, b) => a.toUpperCase() + b.toLowerCase()) || 'Planset';
+  }
+
+  // Minimal ZIP (stored) for hosts that refuse unknown file types
+  function zip(name, text) {
+    const data = new TextEncoder().encode(text), nm = new TextEncoder().encode(name);
+    let crc = -1; for (const b of data) { crc ^= b; for (let k = 0; k < 8; k++) crc = (crc >>> 1) ^ (0xEDB88320 & -(crc & 1)); } crc = (crc ^ -1) >>> 0;
+    const lh = new DataView(new ArrayBuffer(30)); lh.setUint32(0, 0x04034b50, true); lh.setUint16(4, 20, true); lh.setUint32(14, crc, true); lh.setUint32(18, data.length, true); lh.setUint32(22, data.length, true); lh.setUint16(26, nm.length, true);
+    const ch = new DataView(new ArrayBuffer(46)); ch.setUint32(0, 0x02014b50, true); ch.setUint16(4, 20, true); ch.setUint16(6, 20, true); ch.setUint32(16, crc, true); ch.setUint32(20, data.length, true); ch.setUint32(24, data.length, true); ch.setUint16(28, nm.length, true);
+    const cdOff = 30 + nm.length + data.length, cdLen = 46 + nm.length;
+    const end = new DataView(new ArrayBuffer(22)); end.setUint32(0, 0x06054b50, true); end.setUint16(8, 1, true); end.setUint16(10, 1, true); end.setUint32(12, cdLen, true); end.setUint32(16, cdOff, true);
+    return new Blob([lh, nm, data, ch, nm, end], { type: 'application/zip' });
+  }
+
+  return { segments, select, dedupe, chain, toSVG, textLines, inBox, toLBRN, textPreviewSVG, clientName, zip, shxWidth };
+})();
+if (typeof module !== 'undefined') module.exports = VX;
+
+</script>
+<script>
+{
+const $ = id => document.getElementById(id);
+const S = { doc: null, page: null, vp: null, segs: [], texts: [], zoom: 1, box: null, drag: null, sel: null, tsel: [], svg: '', lbrn: '', file: '', name: '' };
+const MM = 25.4 / 72;
+let downloads = null;
+window.claude?.use?.('downloads').then(d => { downloads = d; }).catch(() => {});
+
+const msg = (t, err) => { $('msg').textContent = t; $('msg').className = 'msg' + (err ? ' err' : ''); };
+const step = n => ['s1', 's2', 's3'].forEach((id, i) => { $(id).className = i + 1 < n ? 'done' : i + 1 === n ? 'on' : ''; });
+
+// layer pickers C00..C29, remembered per browser
+for (const id of ['oLL', 'oTL']) { const sel = $(id); for (let i = 0; i < 30; i++) { const o = document.createElement('option'); o.value = i; o.textContent = 'C' + String(i).padStart(2, '0'); sel.appendChild(o); } }
+const PREF = 'vx-prefs-1';
+const prefIds = ['oClip', 'oFill', 'oJoin', 'oText', 'oStretch', 'oLL', 'oTL', 'oFont'];
+let prefs = {}; try { prefs = JSON.parse(localStorage.getItem(PREF) || '{}'); } catch (e) {}
+$('oLL').value = prefs.oLL ?? 20; $('oTL').value = prefs.oTL ?? 6;
+for (const id of prefIds) if (id in prefs && !['oLL', 'oTL'].includes(id)) { const e = $(id); if (e.type === 'checkbox') e.checked = prefs[id]; else e.value = prefs[id]; }
+const savePrefs = () => { const p = {}; for (const id of prefIds) { const e = $(id); p[id] = e.type === 'checkbox' ? e.checked : e.value; } try { localStorage.setItem(PREF, JSON.stringify(p)); } catch (e) {} };
+
+if (window.pdfjsLib) pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+
+// ---- loading
+$('open').onclick = $('open2').onclick = () => $('file').click();
+$('file').onchange = e => { const f = e.target.files[0]; if (f) load(f); e.target.value = ''; };
+const drop = $('drop'), stage = $('stage');
+stage.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('hot'); });
+stage.addEventListener('dragleave', () => drop.classList.remove('hot'));
+stage.addEventListener('drop', e => { e.preventDefault(); drop.classList.remove('hot'); const f = [...e.dataTransfer.files].find(f => /pdf$/i.test(f.name) || f.type === 'application/pdf'); if (f) load(f); else msg('That file is not a PDF.', true); });
+
+async function load(file) {
+  if (!window.pdfjsLib) { msg('The PDF reader did not load. Check your connection and reload.', true); return; }
+  msg('Reading ' + file.name + '…');
+  try { S.doc = await pdfjsLib.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise; }
+  catch (err) { msg('Could not open that PDF: ' + err.message, true); return; }
+  S.file = file.name;
+  const sel = $('pageSel'); sel.innerHTML = '';
+  for (let i = 1; i <= S.doc.numPages; i++) { const o = document.createElement('option'); o.value = i; o.textContent = 'Page ' + i + ' of ' + S.doc.numPages; sel.appendChild(o); }
+  sel.hidden = S.doc.numPages < 2;
+  await openPage(1);
+  $('oName').value = VX.clientName(S.file, S.texts) + ' LightBurn Extraction';
+}
+$('pageSel').onchange = e => openPage(+e.target.value);
+
+async function openPage(n) {
+  S.page = await S.doc.getPage(n);
+  S.vp = S.page.getViewport({ scale: 1 });
+  S.segs = VX.segments(await S.page.getOperatorList(), S.vp.transform);
+  try { const tc = await S.page.getTextContent(); S.texts = VX.textLines(tc.items, t => pdfjsLib.Util.transform(S.vp.transform, t)); } catch (e) { S.texts = []; }
+  S.box = null; S.sel = null; S.tsel = [];
+  drop.hidden = true; $('sheet').hidden = false;
+  ['zOut', 'zIn', 'zFit'].forEach(id => $(id).disabled = false);
+  if (!S.segs.length) msg('No vector lines on this page. It is probably a scanned image, so this tool cannot help; use a centerline trace instead.', true);
+  else msg(S.segs.length.toLocaleString() + ' vector pieces and ' + S.texts.length + ' lines of text found. Drag a box around the house.');
+  step(2);
+  fit(); update();
+}
+
+// ---- view
+let rendering = null;
+async function render() {
+  if (!S.page) return;
+  const dpr = window.devicePixelRatio || 1;
+  let sc = S.zoom * dpr;
+  sc = Math.min(sc, 8000 / Math.max(S.vp.width, S.vp.height));
+  const v = S.page.getViewport({ scale: sc });
+  const pg = $('pg'), ov = $('ov');
+  const cw = S.vp.width * S.zoom, ch = S.vp.height * S.zoom;
+  if (rendering) { try { rendering.cancel(); } catch (e) {} }
+  const tmp = document.createElement('canvas'); tmp.width = Math.round(v.width); tmp.height = Math.round(v.height);
+  rendering = S.page.render({ canvasContext: tmp.getContext('2d'), viewport: v });
+  try { await rendering.promise; } catch (e) { return; }
+  pg.width = tmp.width; pg.height = tmp.height; pg.getContext('2d').drawImage(tmp, 0, 0);
+  pg.style.width = cw + 'px'; pg.style.height = ch + 'px';
+  ov.width = Math.round(cw * dpr); ov.height = Math.round(ch * dpr);
+  ov.style.width = cw + 'px'; ov.style.height = ch + 'px';
+  $('zl').textContent = Math.round(S.zoom * 100) + '%';
+  drawOv();
+}
+function setZoom(z, cx, cy) {
+  S.zoom = Math.max(0.2, Math.min(z, 12));
+  render().then(() => { if (cx != null) { stage.scrollLeft = cx * S.zoom - stage.clientWidth / 2 + 16; stage.scrollTop = cy * S.zoom - stage.clientHeight / 2 + 16; } });
+}
+function fit() { if (!S.vp) return; setZoom(Math.min((stage.clientWidth - 40) / S.vp.width, (stage.clientHeight - 40) / S.vp.height)); }
+const centre = () => [(stage.scrollLeft + stage.clientWidth / 2 - 16) / S.zoom, (stage.scrollTop + stage.clientHeight / 2 - 16) / S.zoom];
+$('zIn').onclick = () => { const [x, y] = centre(); setZoom(S.zoom * 1.5, x, y); };
+$('zOut').onclick = () => { const [x, y] = centre(); setZoom(S.zoom / 1.5, x, y); };
+$('zFit').onclick = fit;
+$('zBox').onclick = () => { const b = S.box; if (!b) return;
+  setZoom(Math.min((stage.clientWidth - 60) / (b.x1 - b.x0), (stage.clientHeight - 60) / (b.y1 - b.y0)), (b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2); };
+$('clr').onclick = () => { S.box = null; update(); };
+stage.addEventListener('wheel', e => { if (!S.page || !(e.ctrlKey || e.metaKey)) return; e.preventDefault();
+  const r = $('ov').getBoundingClientRect(), sr = stage.getBoundingClientRect(); const x = (e.clientX - r.left) / S.zoom, y = (e.clientY - r.top) / S.zoom;
+  S.zoom = Math.max(0.2, Math.min(S.zoom * (e.deltaY < 0 ? 1.15 : 1 / 1.15), 12));
+  render().then(() => { stage.scrollLeft = x * S.zoom - (e.clientX - sr.left) + 16; stage.scrollTop = y * S.zoom - (e.clientY - sr.top) + 16; });
+}, { passive: false });
+
+// ---- box drawing
+const ov = $('ov');
+const ptOf = e => { const r = ov.getBoundingClientRect(); return [(e.clientX - r.left) / S.zoom, (e.clientY - r.top) / S.zoom]; };
+ov.addEventListener('pointerdown', e => { if (!S.page) return; ov.setPointerCapture(e.pointerId); S.drag = ptOf(e); S.box = null; drawOv(); });
+ov.addEventListener('pointermove', e => { if (!S.drag) return; const [x, y] = ptOf(e), [a, b] = S.drag;
+  S.box = { x0: Math.min(a, x), y0: Math.min(b, y), x1: Math.max(a, x), y1: Math.max(b, y) };
+  if (!S.raf) S.raf = requestAnimationFrame(() => { S.raf = 0; update(true); }); });
+ov.addEventListener('pointerup', () => { if (!S.drag) return; S.drag = null;
+  if (S.box && (S.box.x1 - S.box.x0 < 2 || S.box.y1 - S.box.y0 < 2)) S.box = null; update(); });
+
+function drawOv() {
+  if (!S.vp) return;
+  const c = ov.getContext('2d'), dpr = ov.width / (S.vp.width * S.zoom), k = S.zoom * dpr;
+  c.setTransform(1, 0, 0, 1, 0, 0); c.clearRect(0, 0, ov.width, ov.height);
+  const b = S.box; if (!b) return;
+  c.fillStyle = 'rgba(20,18,16,.45)';
+  c.beginPath(); c.rect(0, 0, ov.width, ov.height); c.rect(b.x0 * k, b.y0 * k, (b.x1 - b.x0) * k, (b.y1 - b.y0) * k); c.fill('evenodd');
+  c.setTransform(k, 0, 0, k, 0, 0);
+  if (S.sel) { c.strokeStyle = '#c8371e'; c.lineWidth = Math.max(1.6 * dpr / k, 0.6); c.lineCap = 'round'; c.beginPath();
+    for (const s of S.sel) { const p = s.p; c.moveTo(p[0], p[1]); if (s.t === 'L') c.lineTo(p[2], p[3]); else c.bezierCurveTo(p[2], p[3], p[4], p[5], p[6], p[7]); }
+    c.stroke(); }
+  c.fillStyle = 'rgba(59,111,216,.18)'; c.strokeStyle = '#3b6fd8'; c.lineWidth = Math.max(1.2 * dpr / k, 0.4);
+  for (const t of S.tsel) { c.save(); c.translate(t.x, t.y); c.rotate(t.ang); c.beginPath(); c.rect(0, -t.cap * 1.15, t.w, t.cap * 1.3); c.fill(); c.stroke(); c.restore(); }
+  c.fillStyle = 'rgba(232,140,0,.28)'; c.strokeStyle = '#e88c00'; c.setLineDash([3 * dpr / k, 2 * dpr / k]);
+  for (const t of (S.tcut || [])) { c.save(); c.translate(t.x, t.y); c.rotate(t.ang); c.beginPath(); c.rect(0, -t.cap * 1.15, t.w, t.cap * 1.3); c.fill(); c.stroke(); c.restore(); }
+  c.setLineDash([]);
+  c.setTransform(1, 0, 0, 1, 0, 0); c.strokeStyle = '#c8371e'; c.lineWidth = 2 * dpr; c.setLineDash([8 * dpr, 6 * dpr]);
+  c.strokeRect(b.x0 * k, b.y0 * k, (b.x1 - b.x0) * k, (b.y1 - b.y0) * k);
+}
+
+// ---- extraction
+const opts = () => ({ clip: $('oClip').checked, fills: $('oFill').checked, join: $('oJoin').checked, text: $('oText').checked, stretch: $('oStretch').checked,
+  lineLayer: +$('oLL').value, textLayer: +$('oTL').value, font: $('oFont').value.trim() || 'CIMPLEX' });
+function update(live) {
+  const b = S.box;
+  $('zBox').disabled = $('clr').disabled = !b;
+  if (!S.page || !b) { S.sel = null; S.tsel = []; S.svg = S.lbrn = ''; S.stats = null; drawOv(); show(); if (S.page) step(2); return; }
+  const o = opts();
+  const d = VX.dedupe(VX.select(S.segs, b, o));
+  S.sel = d.segs;
+  S.tsel = o.text ? S.texts.filter(t => VX.inBox(t, b)) : [];
+  const inPt = (x, y) => x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1;
+  S.tcut = o.text ? S.texts.filter(t => !VX.inBox(t, b) && (inPt(t.x, t.y) || inPt(t.ex, t.ey) || inPt((t.x + t.ex) / 2, (t.y + t.ey) / 2))) : [];
+  drawOv();
+  if (live) return;
+  const paths = o.join ? VX.chain(d.segs) : d.segs.map(s => [s]);
+  const w = parseFloat($('oW').value);
+  const scale = w > 0 ? w / (b.x1 - b.x0) : MM;
+  const any = d.segs.length || S.tsel.length;
+  S.svg = d.segs.length ? VX.toSVG(paths, b, scale, 0.1) : '';
+  S.lbrn = any ? VX.toLBRN(paths, S.tsel, b, scale, o) : '';
+  S.preview = any ? (S.svg || `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${((b.x1 - b.x0) * scale).toFixed(3)} ${((b.y1 - b.y0) * scale).toFixed(3)}"></svg>`)
+    .replace(/^<\?xml[^>]*>\s*/, '').replace('</svg>', `<g class="tx">${VX.textPreviewSVG(S.tsel, b, scale)}</g></svg>`) : '';
+  S.stats = { lines: d.segs.length, dup: d.removed, paths: paths.length, text: S.tsel.length, w: (b.x1 - b.x0) * scale, h: (b.y1 - b.y0) * scale };
+  show();
+  step(any ? 3 : 2);
+  const nc = (S.tcut || []).length;
+  if (nc) msg(`Heads up: ${nc} text line${nc > 1 ? 's are' : ' is'} cut by the box edge and will be left out (orange). Widen the box to include ${nc > 1 ? 'them' : 'it'}.`, true);
+  else if (S.lbrn) msg('Ready. Red lines and blue text will be exported.');
+}
+function show() {
+  const st = S.stats;
+  $('nLines').textContent = st ? st.lines.toLocaleString() : 0;
+  $('nDup').textContent = st ? st.dup.toLocaleString() : 0;
+  $('nPaths').textContent = st ? st.paths.toLocaleString() : 0;
+  $('nText').textContent = st ? st.text : 0;
+  const prev = $('prev');
+  if (S.preview && st) prev.innerHTML = S.preview;
+  else prev.textContent = S.box ? 'Nothing inside this box. Try a bigger box, or turn on "Cut lines at the box edge".' : 'Draw a box around the house to see the extracted lines here.';
+  $('size').textContent = st && S.lbrn ? `Output: ${st.w.toFixed(1)} × ${st.h.toFixed(1)} mm (${(st.w / 25.4).toFixed(2)} × ${(st.h / 25.4).toFixed(2)} in)` : '';
+  $('dlL').disabled = !S.lbrn; $('dl').disabled = $('cp').disabled = !S.svg;
+}
+['oClip', 'oFill', 'oJoin', 'oText', 'oStretch', 'oLL', 'oTL'].forEach(id => $(id).addEventListener('change', () => { savePrefs(); update(); }));
+['oW', 'oFont'].forEach(id => $(id).addEventListener('input', () => { if (id === 'oFont') savePrefs(); update(); }));
+
+// ---- export
+const base = () => ($('oName').value.trim().replace(/\.(lbrn2?|svg|zip)$/i, '').replace(/[^\w\- .]+/g, '').replace(/\s+/g, ' ').trim()) || 'LightBurn Extraction';
+function anchorSave(name, blob) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); }
+async function saveFile(name, text, type) {
+  if (downloads) {
+    try { await downloads.save({ filename: name, data: text }); return name; }
+    catch (e) {
+      if (e && e.code === 'rejected_extension') { const z = name + '.zip'; await downloads.save({ filename: z, data: VX.zip(name, text) }); return z; }
+      throw e;
+    }
+  }
+  anchorSave(name, new Blob([text], { type })); return name;
+}
+async function doSave(name, text, type, after) {
+  try { const got = await saveFile(name, text, type); msg('Saved ' + got + '. ' + (/\.zip$/.test(got) ? 'Unzip it, then ' : '') + after); }
+  catch (e) { msg(e && e.code === 'declined' ? 'Download cancelled.' : 'Download is not available here. Use Copy SVG instead.', !(e && e.code === 'declined')); }
+}
+$('dlL').onclick = () => S.lbrn && doSave(base() + '.lbrn2', S.lbrn, 'application/xml', 'open it in LightBurn, select all, copy, and paste into your placard template.');
+$('dl').onclick = () => S.svg && doSave(base() + '.svg', S.svg, 'image/svg+xml', 'In LightBurn: File → Import.');
+$('cp').onclick = async () => { try { await navigator.clipboard.writeText(S.svg); msg('SVG copied. Paste it straight into LightBurn with Ctrl+V.'); } catch (e) { msg('Copy was blocked by the browser.', true); } };
+
+addEventListener('resize', () => { if (S.page && !S.box) fit(); });
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>
