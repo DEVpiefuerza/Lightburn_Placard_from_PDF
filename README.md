@@ -14,8 +14,8 @@ Notes
 - Text uses the font name typed in the sidebar (default `CIMPLEX`). LightBurn must have its SHX font path set to the folder holding `CIMPLEX.SHX`.
 - Everything runs in the browser; PDFs are never uploaded. pdf.js 3.11.174 loads from cdnjs.
 
-## Deploying to cPanel
+## Deploying
 
-Static site: `index.html` is the whole app. Either upload it to `public_html/tools/vector-extractor/`
-with File Manager, or use cPanel → Git Version Control to clone this repo; `.cpanel.yml` copies it there on deploy
-(edit `CPANEL_USER` first).
+Pushing to `main` uploads `index.html` to `piesolar.com/tools/vector-extractor/` via `.github/workflows/deploy.yml`.
+It needs three repository secrets: `FTP_SERVER`, `FTP_USERNAME`, `FTP_PASSWORD` (a cPanel FTP account rooted at `public_html`).
+To redeploy without a change: Actions → Deploy → Run workflow.
