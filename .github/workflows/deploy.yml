@@ -1,6 +1,7 @@
-# Uploads the tool to piesolar.com/tools/vector-extractor/ on every push to main.
+# Uploads the tool to piesolar.com/apps/vector-extractor/ on every push to main.
+# The page people visit, piesolar.com/tools/vector-extractor/, is the site's frame around it (piesolar-site repo).
 # Needs repo secrets: FTP_SERVER, FTP_USERNAME, FTP_PASSWORD (FTP account rooted at public_html).
-name: Deploy to piesolar.com/tools/vector-extractor
+name: Deploy to piesolar.com/apps/vector-extractor
 on:
   push:
     branches: [main]
@@ -17,7 +18,7 @@ jobs:
           username: ${{ secrets.FTP_USERNAME }}
           password: ${{ secrets.FTP_PASSWORD }}
           protocol: ftps
-          server-dir: ./tools/vector-extractor/
+          server-dir: ./apps/vector-extractor/
           exclude: |
             **/.git*
             **/.git*/**

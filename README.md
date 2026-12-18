@@ -16,6 +16,6 @@ Notes
 
 ## Deploying
 
-Pushing to `main` uploads `index.html` to `piesolar.com/tools/vector-extractor/` via `.github/workflows/deploy.yml`.
+Pushing to `main` uploads `index.html` to `piesolar.com/apps/vector-extractor/` (visitors open it at `piesolar.com/tools/vector-extractor/`, inside the site's menu bar) via `.github/workflows/deploy.yml`.
 It needs three repository secrets: `FTP_SERVER`, `FTP_USERNAME`, `FTP_PASSWORD` (a cPanel FTP account rooted at `public_html`).
 To redeploy without a change: Actions → Deploy → Run workflow.
